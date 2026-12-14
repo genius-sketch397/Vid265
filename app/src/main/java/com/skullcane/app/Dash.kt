@@ -1,4 +1,4 @@
-package com.example.vid265
+package com.skullcane.app
 
 import android.content.Context
 import org.w3c.dom.Element
@@ -62,13 +62,10 @@ object Dash {
             if (!isManifest(text)) return null
             val p = parse(text, url)
             val videos = p.reps.filter { it.kind == 0 }
-            val hevc = videos.filter { isHevc(it.codecs) }
-            val heights = hevc.map { it.height }.filter { it > 0 }.distinct().sortedDescending()
+            val heights = videos.map { it.height }.filter { it > 0 }.distinct().sortedDescending()
             val unsupported = when {
-                videos.isEmpty() -> "No video track found in this DASH manifest."
+                videos.isEmpty() -> "No video found in this stream."
                 videos.all { it.drm } -> DRM_MESSAGE
-                hevc.isEmpty() -> "This DASH stream has no detected H.265/HEVC video track."
-                hevc.all { it.drm } -> DRM_MESSAGE
                 else -> null
             }
             Hls.StreamInfo(false, heights, p.live, unsupported, p.durationSec.coerceAtLeast(0.0), emptyList())
@@ -273,11 +270,6 @@ object Dash {
         return listOf("mp4a", "opus", "ac-3", "ec-3", "vorbis", "flac").any { c.contains(it) }
     }
 
-    private fun isHevc(codecs: String): Boolean {
-        val c = codecs.lowercase(Locale.ROOT)
-        return c.contains("hev1") || c.contains("hev") || c.contains("hvc1") || c.contains("hvc")
-    }
-
     private fun codecRank(codecs: String): Int {
         val c = codecs.lowercase(Locale.ROOT)
         return when {
@@ -288,9 +280,7 @@ object Dash {
     }
 
     private fun pickVideo(reps: List<Rep>, maxHeight: Int): Rep? {
-        // Vid265 deliberately selects H.265/HEVC only; it must never silently fall back to H.264.
-        val hevcTracks = reps.filter { it.kind == 0 && isHevc(it.codecs) }
-        val videos = hevcTracks.filter { !it.drm }
+        val videos = reps.filter { it.kind == 0 && !it.drm }.ifEmpty { reps.filter { it.kind == 0 } }
         if (videos.isEmpty()) return null
         val allowed = videos.filter { maxHeight == Int.MAX_VALUE || it.height == 0 || it.height <= maxHeight }
         val candidates = allowed.ifEmpty { listOf(videos.minByOrNull { it.height }!!) }

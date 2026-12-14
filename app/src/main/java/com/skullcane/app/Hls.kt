@@ -1,4 +1,4 @@
-package com.example.vid265
+package com.skullcane.app
 
 import android.content.Context
 import android.media.MediaCodec
