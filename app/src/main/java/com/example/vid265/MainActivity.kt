@@ -12,7 +12,6 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import java.io.File
-import java.util.UUID
 
 class MainActivity : Activity() {
     private lateinit var url: EditText
@@ -38,7 +37,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
         }
         scroll.addView(content)
-        root.addView(scroll, ViewGroup.LayoutParams(-1, 0).also { it.height = 0 })
+        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
 
         content.addView(TextView(this).apply {
