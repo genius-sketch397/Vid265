@@ -17,7 +17,8 @@ object Downloads {
     }
 
     fun sanitize(name: String): String {
-        val clean = name.replace(Regex("[\\\\/:*?\\"<>|]"), "_")
+        val clean = name.filterNot { it in "\\\\/:*?\\"<>|" }
+            .replace(Regex("\\s+"), " ")
             .trim().trimStart('.')
         return clean.ifBlank { "video.mp4" }
     }
@@ -33,6 +34,7 @@ object Downloads {
     }
 
     fun exportCopy(ctx: Context, file: File): Boolean {
+        if (android.os.Build.VERSION.SDK_INT < 29) return false
         return try {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, file.name)
