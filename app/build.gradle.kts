@@ -8,7 +8,7 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.skullcane.app"
+        applicationId = "com.vid265.app"
         minSdk = 26
         targetSdk = 34
         versionCode = 1
