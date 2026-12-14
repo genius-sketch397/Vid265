@@ -270,11 +270,12 @@ object Dash {
         return listOf("mp4a", "opus", "ac-3", "ec-3", "vorbis", "flac").any { c.contains(it) }
     }
 
+    /** Prefer HEVC/H.265 over AVC when both are offered at comparable quality. */
     private fun codecRank(codecs: String): Int {
         val c = codecs.lowercase(Locale.ROOT)
         return when {
-            c.contains("avc") -> 2
-            c.contains("hev") || c.contains("hvc") -> 1
+            c.contains("hev") || c.contains("hvc") || c.contains("hevc") -> 3
+            c.contains("avc") -> 1
             else -> 0
         }
     }
