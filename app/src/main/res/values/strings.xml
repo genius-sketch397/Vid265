@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Skullcane</string>
+    <string name="app_name">Vid265</string>
     <string name="redirect_title">Redirect blocked</string>
     <string name="redirect_msg">This page is trying to open another site (%1$s) without you tapping a link. Allow it?</string>
     <string name="popup_title">Pop-up blocked</string>
