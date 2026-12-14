@@ -271,20 +271,19 @@ object Dash {
     }
 
     /** Prefer HEVC/H.265 over AVC when both are offered at comparable quality. */
-    private fun codecRank(codecs: String): Int {
+    private fun isHevc(codecs: String): Boolean {
         val c = codecs.lowercase(Locale.ROOT)
-        return when {
-            c.contains("hev") || c.contains("hvc") || c.contains("hevc") -> 3
-            c.contains("avc") -> 1
-            else -> 0
-        }
+        return c.contains("hev") || c.contains("hvc") || c.contains("hevc")
     }
 
+    private fun codecRank(codecs: String): Int = if (isHevc(codecs)) 1 else 0
+
+    /** Vid265 is deliberately HEVC-only: do not silently select an AVC/H.264 fallback. */
     private fun pickVideo(reps: List<Rep>, maxHeight: Int): Rep? {
-        val videos = reps.filter { it.kind == 0 && !it.drm }.ifEmpty { reps.filter { it.kind == 0 } }
-        if (videos.isEmpty()) return null
-        val allowed = videos.filter { maxHeight == Int.MAX_VALUE || it.height == 0 || it.height <= maxHeight }
-        val candidates = allowed.ifEmpty { listOf(videos.minByOrNull { it.height }!!) }
+        val hevc = reps.filter { it.kind == 0 && isHevc(it.codecs) && !it.drm }
+        if (hevc.isEmpty()) return null
+        val allowed = hevc.filter { maxHeight == Int.MAX_VALUE || it.height == 0 || it.height <= maxHeight }
+        val candidates = allowed.ifEmpty { listOf(hevc.minByOrNull { it.height }!!) }
         return candidates.maxWithOrNull(
             compareBy<Rep>({ it.height }, { codecRank(it.codecs) }, { it.bandwidth })
         )
