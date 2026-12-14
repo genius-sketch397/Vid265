@@ -17,8 +17,7 @@ object Downloads {
     }
 
     fun sanitize(name: String): String {
-        val clean = name.filterNot { it in "\\\\/:*?\\"<>|" }
-            .replace(Regex("\\s+"), " ")
+        val clean = name.filterNot { it == '/' || it == '\\' || it == ':' || it == '*' || it == '?' || it == '"' || it == '<' || it == '>' || it == '|' }
             .trim().trimStart('.')
         return clean.ifBlank { "video.mp4" }
     }
