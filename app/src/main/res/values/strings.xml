@@ -30,7 +30,7 @@
     <string name="dl_share">Share</string>
     <string name="dl_save_copy">Save a copy to phone Downloads</string>
     <string name="dl_delete">Delete</string>
-    <string name="dl_copy_saved">Copy saved to Downloads/Skullcane</string>
+    <string name="dl_copy_saved">Copy saved to Downloads/Vid265</string>
     <string name="dl_copy_failed">Could not save a copy. Use Share on this Android version.</string>
     <string name="dl_cannot_play">This file cannot be played in the app. Try Open with another app.</string>
     <string name="videos_found">Download (%1$d)</string>
@@ -86,8 +86,8 @@
     <string name="dl_active_title">Downloading: %1$s</string>
     <string name="dl_waiting_network">Starting or waiting for network…</string>
     <string name="dl_save">Save</string>
-    <string name="dl_saving">Saving to Downloads/Skullcane…</string>
-    <string name="dl_saved_n">Saved %1$d of %2$d to Downloads/Skullcane</string>
+    <string name="dl_saving">Saving to Downloads/Vid265…</string>
+    <string name="dl_saved_n">Saved %1$d of %2$d to Downloads/Vid265</string>
     <string name="hls_can_resume">Open Downloads to resume it where it stopped.</string>
     <string name="hls_unfinished_title">Unfinished: %1$s</string>
     <string name="hls_unfinished_info">%1$d of %2$d parts saved. Resume continues from here.</string>

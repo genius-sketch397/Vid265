@@ -19,7 +19,7 @@
         android:roundIcon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@style/Theme.Skullcane"
+        android:theme="@style/Theme.Vid265"
         android:usesCleartextTraffic="true">
 
         <activity
