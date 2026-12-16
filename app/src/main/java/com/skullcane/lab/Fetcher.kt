@@ -18,11 +18,11 @@ object Fetcher {
     private fun rangeHeader(r: LongArray) = "bytes=" + r[0] + "-" + (r[0] + r[1] - 1)
 
     /** One piece, with a few retries for slow or dropped connections. */
-    private fun fetchPart(p: Part, o: Opts): ByteArray {
+    private fun fetchPart(p: Part, o: Opts, stop: AtomicBoolean): ByteArray {
         var last: Exception? = null
         for (attempt in 1..4) {
             try {
-                val c = Net.open(p.url, o, p.range?.let { rangeHeader(it) })
+                val c = Net.openRetry(p.url, o, p.range?.let { rangeHeader(it) }, stop)
                 try {
                     if (p.range != null && c.responseCode != 206) {
                         throw LabError(
@@ -113,7 +113,7 @@ object Fetcher {
 
                 for (p in all) {
                     if (stop.get()) throw LabError("Stopped.")
-                    window.addLast(pool.submit(Callable { fetchPart(p, o) }))
+                    window.addLast(pool.submit(Callable { fetchPart(p, o, stop) }))
                     if (window.size >= WINDOW) drain()
                 }
                 while (window.isNotEmpty()) {
@@ -139,7 +139,7 @@ object Fetcher {
         progress: (Int, Int, String) -> Unit
     ): Long {
         val t0 = SystemClock.elapsedRealtime()
-        val c = Net.open(url, o, null)
+        val c = Net.openRetry(url, o, null, stop)
         var written = 0L
         try {
             val total = c.contentLengthLong

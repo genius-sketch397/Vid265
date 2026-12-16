@@ -53,6 +53,26 @@
             android:hint="Cookie (optional)"
             android:inputType="text" />
 
+        <EditText
+            android:id="@+id/uaBox"
+            style="@style/LabField"
+            android:hint="User agent (optional; default: this phone's WebView)"
+            android:inputType="text" />
+
+        <EditText
+            android:id="@+id/connBox"
+            style="@style/LabField"
+            android:hint="Connections 1-8 (default 4)"
+            android:inputType="number" />
+
+        <CheckBox
+            android:id="@+id/noRange"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Never use Range (single connection)"
+            android:textColor="@color/text"
+            android:textSize="13sp" />
+
         <CheckBox
             android:id="@+id/prefer265"
             android:layout_width="match_parent"
@@ -92,6 +112,11 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnCheck"
+                style="@style/LabButton"
+                android:text="Check access" />
 
             <Button
                 android:id="@+id/btnPlay"

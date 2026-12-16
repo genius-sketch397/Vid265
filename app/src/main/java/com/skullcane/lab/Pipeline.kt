@@ -11,6 +11,7 @@ class Env(
     val dir: File,
     val opts: Opts,
     val prefer265: Boolean,
+    val threads: Int,
     val stop: AtomicBoolean,
     val progress: (Int, Int, String) -> Unit
 )
@@ -21,7 +22,6 @@ class Env(
  */
 object Pipeline {
 
-    private const val THREADS = 8
     private const val BIG_FILE = 6L * 1024 * 1024
     private const val FILE_CHUNK = 4L * 1024 * 1024
 
@@ -32,7 +32,7 @@ object Pipeline {
     /** Asks the server for the start of the link and logs everything it says. */
     private fun probe(url: String, env: Env): Head {
         LabLog.add("GET $url")
-        val head = Net.readHead(url, env.opts, 256 * 1024)
+        val head = Net.readHead(url, env.opts, 256 * 1024, env.stop)
         if (head.finalUrl != url) LabLog.add("Redirected to: ${head.finalUrl}")
         val size = head.totalSize
         LabLog.add(
@@ -87,6 +87,78 @@ object Pipeline {
 
     private fun stamp(): String = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
 
+    // ---------------------------------------------------------------- access check
+
+    private class Variant(val name: String, val opts: Opts, val range: Boolean)
+
+    private fun originOf(url: String): String? = try {
+        val u = java.net.URL(url)
+        u.protocol + "://" + u.host
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun uaName(o: Opts, base: Opts): String = when (o.ua) {
+        base.ua -> "your user agent"
+        Opts.CHROME_DESKTOP -> "desktop Chrome"
+        Opts.EXOPLAYER -> "ExoPlayer"
+        else -> "custom user agent"
+    }
+
+    /**
+     * Asks for the link in several different ways and reports which one the server accepts.
+     * Waits between tries on purpose: hammering a server that is already saying "slow down" makes it worse.
+     * Returns the settings that worked, or null.
+     */
+    fun checkAccess(url: String, env: Env): Opts? {
+        val base = env.opts
+        val own = originOf(url)?.let { "$it/" }
+        val variants = ArrayList<Variant>()
+        variants.add(Variant("exactly as typed", base, true))
+        variants.add(Variant("as typed, without a Range header", Opts(base.referer, base.cookie, base.ua, true), false))
+        if (own != null) variants.add(Variant("Referer = the link's own site", Opts(own, base.cookie, base.ua), true))
+        variants.add(Variant("desktop Chrome, no Referer", Opts(null, base.cookie, Opts.CHROME_DESKTOP), true))
+        variants.add(Variant("ExoPlayer user agent, no Referer", Opts(null, base.cookie, Opts.EXOPLAYER), true))
+        if (own != null) variants.add(Variant("desktop Chrome + own-site Referer, no Range", Opts(own, base.cookie, Opts.CHROME_DESKTOP, true), false))
+
+        LabLog.add("Testing ${variants.size} ways of asking, 3 seconds apart (a quick burst would look like abuse).")
+        var rateLimited = 0
+        for ((i, v) in variants.withIndex()) {
+            if (env.stop.get()) throw LabError("Stopped.")
+            if (i > 0) Net.pause(3.0, env.stop)
+            val desc = "[${i + 1}/${variants.size}] ${v.name} (referer=${v.opts.referer ?: "none"}, ${uaName(v.opts, base)}, range=${if (v.range) "yes" else "no"})"
+            try {
+                val c = Net.open(url, v.opts, if (v.range) "bytes=0-1023" else null)
+                try {
+                    val buf = ByteArray(1024)
+                    val n = c.inputStream.use { it.read(buf).coerceAtLeast(0) }
+                    val bytes = buf.copyOf(n)
+                    val kind = Sniffer.classify(bytes)
+                    LabLog.add("  $desc -> HTTP ${c.responseCode}, ${c.contentType ?: "?"}, looks like $kind")
+                    val isVideo = kind == Sniffer.Kind.MP4 || kind == Sniffer.Kind.MPD || kind == Sniffer.Kind.WEBM ||
+                        kind == Sniffer.Kind.TS || kind == Sniffer.Kind.HLS
+                    if (isVideo) {
+                        LabLog.add("WORKS. Settings applied above: Referer=${v.opts.referer ?: "none"}, ${uaName(v.opts, base)}" +
+                            (if (!v.range) ", no Range (single connection)" else ""))
+                        return v.opts
+                    }
+                } finally {
+                    c.disconnect()
+                }
+            } catch (e: HttpError) {
+                if (e.code == 429) rateLimited++
+                LabLog.add("  $desc -> HTTP ${e.code}" + (e.retryAfter?.let { " (Retry-After $it s)" } ?: ""))
+            }
+        }
+        if (rateLimited == variants.size) {
+            LabLog.add("Every variant got 429 Too Many Requests. So it is not about headers: the server is limiting this phone (IP) or this signed link right now.")
+            LabLog.add("Close the video page in Skullcane (it may still be streaming this link), stop any other download of it, wait 5-10 minutes, then press Analyze once.")
+        } else {
+            LabLog.add("None of the variants returned video. The link may be expired or tied to the page's cookies: fill Referer and Cookie from the page and try again.")
+        }
+        return null
+    }
+
     // ---------------------------------------------------------------- analyze
 
     fun analyze(url: String, env: Env) {
@@ -101,7 +173,7 @@ object Pipeline {
                     LabLog.add("Video parts: ${b.parts.size}" + (if (b.init != null) " + init" else "") + ", first: " + (b.init?.url ?: b.parts.firstOrNull()?.url ?: "none"))
                     val first = b.init ?: b.parts.firstOrNull()
                     if (first != null) {
-                        val h = Net.readHead(first.url, env.opts, 64 * 1024)
+                        val h = Net.readHead(first.url, env.opts, 64 * 1024, env.stop)
                         LabLog.add("First video part: HTTP ${h.code}, ${Sniffer.classify(h.bytes)}")
                         if (Sniffer.classify(h.bytes) == Sniffer.Kind.MP4) Sniffer.describeMp4(h.bytes).forEach { LabLog.add("  $it") }
                     }
@@ -109,7 +181,7 @@ object Pipeline {
             }
             Sniffer.Kind.MP4 -> {
                 Sniffer.describeMp4(head.bytes).forEach { LabLog.add(it) }
-                if (head.rangeOk) LabLog.add("The server supports partial downloads: the Lab will use $THREADS connections.")
+                if (head.rangeOk) LabLog.add("The server supports partial downloads: the Lab will use ${env.threads} connections.")
             }
             else -> explainNotVideo(kind, head)
         }
@@ -136,7 +208,7 @@ object Pipeline {
     private fun downloadTrack(t: Track, file: File, env: Env, label: String): Long {
         val b = t.built
         LabLog.add("$label: ${t.label()}")
-        return Fetcher.downloadParts(b.init, b.parts, file, env.opts, THREADS, label, env.stop, env.progress)
+        return Fetcher.downloadParts(b.init, b.parts, file, env.opts, env.threads, label, env.stop, env.progress)
     }
 
     private fun downloadDash(head: Head, audioUrl: String?, env: Env): File? {
@@ -179,7 +251,7 @@ object Pipeline {
                 parts.add(Part(head.finalUrl, longArrayOf(off, len)))
                 off += len
             }
-            Fetcher.downloadParts(null, parts, vf, env.opts, THREADS, "File", env.stop, env.progress)
+            Fetcher.downloadParts(null, parts, vf, env.opts, env.threads, "File", env.stop, env.progress)
         } else {
             Fetcher.streamTo(head.finalUrl, vf, env.opts, "File", env.stop, env.progress)
         }
@@ -215,7 +287,7 @@ object Pipeline {
                 parts.add(Part(h.finalUrl, longArrayOf(off, len)))
                 off += len
             }
-            Fetcher.downloadParts(null, parts, af, env.opts, THREADS, "Audio", env.stop, env.progress)
+            Fetcher.downloadParts(null, parts, af, env.opts, env.threads, "Audio", env.stop, env.progress)
         } else {
             Fetcher.streamTo(h.finalUrl, af, env.opts, "Audio", env.stop, env.progress)
         }

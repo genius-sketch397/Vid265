@@ -65,7 +65,7 @@ class PlayerActivity : AppCompatActivity() {
         intent.getStringExtra(EXTRA_REFERER)?.let { headers["Referer"] = it }
         intent.getStringExtra(EXTRA_COOKIE)?.let { headers["Cookie"] = it }
         val http = DefaultHttpDataSource.Factory()
-            .setUserAgent(Opts.DEFAULT_UA)
+            .setUserAgent(intent.getStringExtra(EXTRA_UA) ?: Opts.DEFAULT_UA)
             .setAllowCrossProtocolRedirects(true)
             .setDefaultRequestProperties(headers)
         val exo = ExoPlayer.Builder(this)
@@ -154,17 +154,19 @@ class PlayerActivity : AppCompatActivity() {
         private const val EXTRA_URL = "url"
         private const val EXTRA_REFERER = "referer"
         private const val EXTRA_COOKIE = "cookie"
+        private const val EXTRA_UA = "ua"
 
         fun startFile(ctx: android.content.Context, path: String) {
             ctx.startActivity(android.content.Intent(ctx, PlayerActivity::class.java).putExtra(EXTRA_PATH, path))
         }
 
-        fun startUrl(ctx: android.content.Context, url: String, referer: String?, cookie: String?) {
+        fun startUrl(ctx: android.content.Context, url: String, referer: String?, cookie: String?, ua: String?) {
             ctx.startActivity(
                 android.content.Intent(ctx, PlayerActivity::class.java)
                     .putExtra(EXTRA_URL, url)
                     .putExtra(EXTRA_REFERER, referer)
                     .putExtra(EXTRA_COOKIE, cookie)
+                    .putExtra(EXTRA_UA, ua)
             )
         }
     }

@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.view.View
+import android.webkit.WebSettings
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -29,6 +30,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var audioBox: EditText
     private lateinit var refererBox: EditText
     private lateinit var cookieBox: EditText
+    private lateinit var uaBox: EditText
+    private lateinit var connBox: EditText
+    private lateinit var noRange: CheckBox
+    private lateinit var btnCheck: Button
     private lateinit var prefer265: CheckBox
     private lateinit var progress: ProgressBar
     private lateinit var status: TextView
@@ -57,6 +62,10 @@ class MainActivity : AppCompatActivity() {
         audioBox = findViewById(R.id.audioBox)
         refererBox = findViewById(R.id.refererBox)
         cookieBox = findViewById(R.id.cookieBox)
+        uaBox = findViewById(R.id.uaBox)
+        connBox = findViewById(R.id.connBox)
+        noRange = findViewById(R.id.noRange)
+        btnCheck = findViewById(R.id.btnCheck)
         prefer265 = findViewById(R.id.prefer265)
         progress = findViewById(R.id.progress)
         status = findViewById(R.id.status)
@@ -75,6 +84,7 @@ class MainActivity : AppCompatActivity() {
         btnPaste.setOnClickListener { pasteLink() }
         btnAnalyze.setOnClickListener { startAnalyze() }
         btnDownload.setOnClickListener { startDownload() }
+        btnCheck.setOnClickListener { startCheck() }
         btnStop.setOnClickListener {
             stop.set(true)
             LabLog.add("Stop requested...")
@@ -83,7 +93,8 @@ class MainActivity : AppCompatActivity() {
         btnPlayLink.setOnClickListener {
             val u = urlBox.text.toString().trim()
             if (u.isEmpty()) toast("Paste a link first.") else PlayerActivity.startUrl(
-                this, u, refererBox.text.toString().trim().ifEmpty { null }, cookieBox.text.toString().trim().ifEmpty { null }
+                this, u, refererBox.text.toString().trim().ifEmpty { null },
+                cookieBox.text.toString().trim().ifEmpty { null }, opts().ua
             )
         }
         btnOpen.setOnClickListener { openWith() }
@@ -151,14 +162,34 @@ class MainActivity : AppCompatActivity() {
         if (url == null) toast("No link on the clipboard.") else urlBox.setText(url)
     }
 
+    /** The user agent of this phone's own WebView: what the page used when it handed out the link. */
+    private val webUa: String by lazy {
+        try {
+            WebSettings.getDefaultUserAgent(this)
+        } catch (e: Exception) {
+            Opts.DEFAULT_UA
+        }
+    }
+
     private fun opts() = Opts(
         refererBox.text.toString().trim().ifEmpty { null },
-        cookieBox.text.toString().trim().ifEmpty { null }
+        cookieBox.text.toString().trim().ifEmpty { null },
+        uaBox.text.toString().trim().ifEmpty { webUa },
+        noRange.isChecked
     )
+
+    /** Few connections by default: signed download links often refuse many at once. */
+    private fun threads(): Int = connBox.text.toString().trim().toIntOrNull()?.coerceIn(1, 8) ?: 4
+
+    private fun applyOpts(o: Opts) {
+        refererBox.setText(o.referer ?: "")
+        uaBox.setText(if (o.ua == webUa) "" else o.ua)
+        noRange.isChecked = o.noRange
+    }
 
     private fun env(): Env {
         val dir = File(getExternalFilesDir(null) ?: filesDir, "lab").apply { mkdirs() }
-        return Env(dir, opts(), prefer265.isChecked, stop) { done, total, text ->
+        return Env(dir, opts(), prefer265.isChecked, threads(), stop) { done, total, text ->
             runOnUiThread { showProgress(done, total, text) }
         }
     }
@@ -170,6 +201,16 @@ class MainActivity : AppCompatActivity() {
         if (url.isEmpty()) return toast("Paste a link first.")
         val e = env()
         run("Analyze") { Pipeline.analyze(url, e) }
+    }
+
+    private fun startCheck() {
+        val url = urlBox.text.toString().trim()
+        if (url.isEmpty()) return toast("Paste a link first.")
+        val e = env()
+        run("Check access") {
+            val found = Pipeline.checkAccess(url, e)
+            if (found != null) runOnUiThread { applyOpts(found) }
+        }
     }
 
     private fun startDownload() {
@@ -204,6 +245,7 @@ class MainActivity : AppCompatActivity() {
             } catch (e: HttpError) {
                 LabLog.add("HTTP ERROR " + e.code + " for " + e.url)
                 if (e.body.isNotEmpty()) LabLog.add("  the server said: " + e.body)
+                e.headers.take(25).forEach { LabLog.add("  header: $it") }
                 LabLog.add(hint(e.code))
             } catch (e: Throwable) {
                 LabLog.add("FAILED: " + e.javaClass.simpleName + ": " + e.message)
@@ -252,6 +294,7 @@ class MainActivity : AppCompatActivity() {
         btnPlay.isEnabled = idle && result != null
         btnOpen.isEnabled = idle && result != null
         btnPlayLink.isEnabled = idle
+        btnCheck.isEnabled = idle
     }
 
     // ---------------------------------------------------------------- results

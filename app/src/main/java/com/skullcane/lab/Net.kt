@@ -6,15 +6,30 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /** The server answered with an error. [body] holds the start of what it said, which often explains why. */
-class HttpError(val code: Int, val url: String, val body: String) : IOException("HTTP $code")
+class HttpError(
+    val code: Int,
+    val url: String,
+    val body: String,
+    val headers: List<String> = emptyList(),
+    val retryAfter: Int? = null
+) : IOException("HTTP $code")
 
 /** A problem the Lab can describe in plain words. */
 class LabError(message: String) : Exception(message)
 
-class Opts(val referer: String?, val cookie: String?) {
-    val ua: String = DEFAULT_UA
-
+class Opts(
+    val referer: String?,
+    val cookie: String?,
+    val ua: String = DEFAULT_UA,
+    /** Never send a Range header (for servers that answer ranged requests with an error). */
+    val noRange: Boolean = false
+) {
     companion object {
+        const val CHROME_DESKTOP =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " +
+                "Chrome/124.0.0.0 Safari/537.36"
+        const val EXOPLAYER = "ExoPlayerLib/1.4.1"
+
         const val DEFAULT_UA =
             "Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) " +
                 "Chrome/124.0.0.0 Mobile Safari/537.36"
@@ -69,7 +84,7 @@ object Net {
             // Cookies belong to the site they came from: never hand them to another host.
             val host = try { URL(current).host } catch (e: Exception) { "" }
             if (!o.cookie.isNullOrBlank() && host == originalHost) c.setRequestProperty("Cookie", o.cookie)
-            if (range != null) c.setRequestProperty("Range", range)
+            if (range != null && !o.noRange) c.setRequestProperty("Range", range)
 
             val code = c.responseCode
             if (code in 300..399 && redirects < 8) {
@@ -88,19 +103,64 @@ object Net {
                 } catch (e: Exception) {
                     ""
                 }
+                val headers = c.headerFields.entries.mapNotNull { e ->
+                    e.key?.let { it + ": " + e.value.joinToString(", ") }
+                }
+                val retryAfter = c.getHeaderField("Retry-After")?.trim()?.toIntOrNull()
                 c.disconnect()
-                throw HttpError(code, current, body)
+                throw HttpError(code, current, body, headers, retryAfter)
             }
             return c
         }
     }
 
+    /** Waits [seconds], but stops early (with an error) when the person pressed Stop. */
+    fun pause(seconds: Double, stop: java.util.concurrent.atomic.AtomicBoolean?) {
+        var left = (seconds * 1000).toLong()
+        while (left > 0) {
+            if (stop?.get() == true) throw LabError("Stopped.")
+            val step = minOf(250L, left)
+            Thread.sleep(step)
+            left -= step
+        }
+    }
+
+    /** Like [open], but a "slow down" answer (429/503) is waited out and retried a few times. */
+    fun openRetry(
+        url: String,
+        o: Opts,
+        range: String?,
+        stop: java.util.concurrent.atomic.AtomicBoolean?,
+        tries: Int = 5
+    ): HttpURLConnection {
+        var attempt = 0
+        while (true) {
+            attempt++
+            try {
+                return open(url, o, range)
+            } catch (e: HttpError) {
+                if ((e.code == 429 || e.code == 503) && attempt < tries) {
+                    val wait = (e.retryAfter ?: (attempt * 5)).coerceIn(2, 30)
+                    LabLog.add("HTTP ${e.code}: the server asked us to slow down. Waiting $wait s, then retrying ($attempt/$tries)...")
+                    pause(wait.toDouble(), stop)
+                } else {
+                    throw e
+                }
+            }
+        }
+    }
+
     /** Reads up to [limit] bytes from the start of [url] and keeps the headers. */
-    fun readHead(url: String, o: Opts, limit: Int): Head {
+    fun readHead(
+        url: String,
+        o: Opts,
+        limit: Int,
+        stop: java.util.concurrent.atomic.AtomicBoolean? = null
+    ): Head {
         val c = try {
-            open(url, o, "bytes=0-" + (limit - 1))
+            openRetry(url, o, "bytes=0-" + (limit - 1), stop)
         } catch (e: HttpError) {
-            if (e.code == 416) open(url, o, null) else throw e
+            if (e.code == 416) openRetry(url, o, null, stop) else throw e
         }
         try {
             val out = ByteArrayOutputStream()
