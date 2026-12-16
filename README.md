@@ -13,6 +13,10 @@ A separate app (it installs next to Skullcane, nothing is shared) for testing on
    **Play link** tries to stream the raw link directly (a second opinion).
 5. **Share log** / **Copy log**: send the log so the exact failure can be fixed.
 
+**Check access** asks for the link several different ways (3 seconds apart) and fills in the settings
+that work. A 429 means "slow down": wait a few minutes, use few connections (default 4) and press
+Analyze once before Download.
+
 If the server answers 403 or sends a web page, fill **Referer** (the page address the link came from)
 and **Cookie**, then try again. If a file is video-only, paste the sound link in **Audio link**.
 
