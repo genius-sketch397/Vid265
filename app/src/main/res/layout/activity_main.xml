@@ -27,6 +27,14 @@
             android:textColor="@color/muted"
             android:textSize="12sp" />
 
+        <Button
+            android:id="@+id/btnCapture"
+            style="@style/LabButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="Capture link from a page (copies the browser's headers)" />
+
         <EditText
             android:id="@+id/urlBox"
             style="@style/LabField"

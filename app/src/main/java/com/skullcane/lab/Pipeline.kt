@@ -29,9 +29,52 @@ object Pipeline {
 
     private fun kb(n: Long): String = if (n >= 1024 * 1024) String.format(Locale.US, "%.1f MB", n / 1048576.0) else "${n / 1024} KB"
 
+    private fun span(seconds: Long): String {
+        val s = seconds.coerceAtLeast(0)
+        return when {
+            s >= 3600 -> "${s / 3600} h ${(s % 3600) / 60} min"
+            s >= 60 -> "${s / 60} min ${s % 60} s"
+            else -> "$s s"
+        }
+    }
+
+    /**
+     * Signed links usually carry the time they were made (t=1797389306) or when they end (expires=...).
+     * Shows how old that is by this phone's clock: stale links are a common reason for 429 and 403.
+     */
+    private fun linkAge(url: String) {
+        val query = try { java.net.URI(url).rawQuery } catch (e: Exception) { null } ?: return
+        val names = setOf("t", "ts", "time", "timestamp", "expires", "expire", "exp", "e", "validto", "st")
+        for (pair in query.split('&')) {
+            val key = pair.substringBefore('=').lowercase()
+            if (key !in names) continue
+            val v = pair.substringAfter('=', "").toLongOrNull() ?: continue
+            val ms = when (v) {
+                in 1_000_000_000L..4_000_000_000L -> v * 1000
+                in 1_000_000_000_000L..4_000_000_000_000L -> v
+                else -> continue
+            }
+            val diff = (System.currentTimeMillis() - ms) / 1000
+            LabLog.add("Link time stamp ($key=$v): " + if (diff >= 0) span(diff) + " ago" else "in " + span(-diff))
+            if (diff > 300) {
+                LabLog.add("  This signed link is older than 5 minutes. Many sites accept such links for a few minutes only, and then answer 429 or 403. Capture a fresh link and use it right away.")
+            }
+            return
+        }
+    }
+
     /** Asks the server for the start of the link and logs everything it says. */
     private fun probe(url: String, env: Env): Head {
         LabLog.add("GET $url")
+        linkAge(url)
+        val o = env.opts
+        LabLog.add(
+            "Sending: user agent=" + o.ua.take(70) + (if (o.ua.length > 70) "..." else "") +
+                ", Referer=" + (o.referer ?: "none") +
+                ", Cookie=" + (o.cookie?.let { "${it.length} characters" } ?: "none") +
+                ", Range=" + (if (o.noRange) "never" else "yes") +
+                (if (o.extra.isNotEmpty()) ", " + o.extra.size + " copied browser headers (" + o.extra.keys.joinToString(",") + ")" else "")
+        )
         val head = Net.readHead(url, env.opts, 256 * 1024, env.stop)
         if (head.finalUrl != url) LabLog.add("Redirected to: ${head.finalUrl}")
         val size = head.totalSize
@@ -111,11 +154,12 @@ object Pipeline {
      * Returns the settings that worked, or null.
      */
     fun checkAccess(url: String, env: Env): Opts? {
+        linkAge(url)
         val base = env.opts
         val own = originOf(url)?.let { "$it/" }
         val variants = ArrayList<Variant>()
         variants.add(Variant("exactly as typed", base, true))
-        variants.add(Variant("as typed, without a Range header", Opts(base.referer, base.cookie, base.ua, true), false))
+        variants.add(Variant("as typed, without a Range header", Opts(base.referer, base.cookie, base.ua, true, base.extra), false))
         if (own != null) variants.add(Variant("Referer = the link's own site", Opts(own, base.cookie, base.ua), true))
         variants.add(Variant("desktop Chrome, no Referer", Opts(null, base.cookie, Opts.CHROME_DESKTOP), true))
         variants.add(Variant("ExoPlayer user agent, no Referer", Opts(null, base.cookie, Opts.EXOPLAYER), true))

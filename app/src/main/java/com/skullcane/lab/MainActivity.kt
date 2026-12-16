@@ -5,6 +5,9 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
+import androidx.activity.result.contract.ActivityResultContracts
 import android.view.View
 import android.webkit.WebSettings
 import android.widget.Button
@@ -34,6 +37,16 @@ class MainActivity : AppCompatActivity() {
     private lateinit var connBox: EditText
     private lateinit var noRange: CheckBox
     private lateinit var btnCheck: Button
+    private lateinit var btnCapture: Button
+
+    /** Headers copied from a real browser request (set by 'Capture link from a page'). */
+    private var extra: Map<String, String> = emptyMap()
+    private var settingFromCapture = false
+
+    private val captureLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        val d = res.data
+        if (res.resultCode == RESULT_OK && d != null) applyCapture(d)
+    }
     private lateinit var prefer265: CheckBox
     private lateinit var progress: ProgressBar
     private lateinit var status: TextView
@@ -66,6 +79,7 @@ class MainActivity : AppCompatActivity() {
         connBox = findViewById(R.id.connBox)
         noRange = findViewById(R.id.noRange)
         btnCheck = findViewById(R.id.btnCheck)
+        btnCapture = findViewById(R.id.btnCapture)
         prefer265 = findViewById(R.id.prefer265)
         progress = findViewById(R.id.progress)
         status = findViewById(R.id.status)
@@ -85,6 +99,18 @@ class MainActivity : AppCompatActivity() {
         btnAnalyze.setOnClickListener { startAnalyze() }
         btnDownload.setOnClickListener { startDownload() }
         btnCheck.setOnClickListener { startCheck() }
+        btnCapture.setOnClickListener {
+            val page = urlBox.text.toString().trim().takeIf { it.startsWith("http") }
+            captureLauncher.launch(Intent(this, BrowserActivity::class.java).putExtra("page", page))
+        }
+        urlBox.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                // A link typed or pasted by hand has nothing to do with the headers of an earlier capture.
+                if (!settingFromCapture) extra = emptyMap()
+            }
+        })
         btnStop.setOnClickListener {
             stop.set(true)
             LabLog.add("Stop requested...")
@@ -175,11 +201,33 @@ class MainActivity : AppCompatActivity() {
         refererBox.text.toString().trim().ifEmpty { null },
         cookieBox.text.toString().trim().ifEmpty { null },
         uaBox.text.toString().trim().ifEmpty { webUa },
-        noRange.isChecked
+        noRange.isChecked,
+        extra
     )
 
     /** Few connections by default: signed download links often refuse many at once. */
     private fun threads(): Int = connBox.text.toString().trim().toIntOrNull()?.coerceIn(1, 8) ?: 4
+
+    private fun applyCapture(d: Intent) {
+        val url = d.getStringExtra("url") ?: return
+        val b = d.getBundleExtra("headers")
+        val map = HashMap<String, String>()
+        b?.keySet()?.forEach { k -> b.getString(k)?.let { map[k] = it } }
+        settingFromCapture = true
+        urlBox.setText(url)
+        settingFromCapture = false
+        extra = map
+        val ref = map.entries.firstOrNull { it.key.equals("Referer", ignoreCase = true) }?.value
+            ?: d.getStringExtra("page") ?: ""
+        refererBox.setText(ref)
+        uaBox.setText(d.getStringExtra("ua") ?: "")
+        cookieBox.setText(d.getStringExtra("cookie") ?: "")
+        noRange.isChecked = false
+        LabLog.add("Captured from the page: $url")
+        LabLog.add("  Referer=" + ref.ifEmpty { "none" } + ", cookies=" + (d.getStringExtra("cookie")?.length ?: 0) + " characters, " +
+            map.size + " browser headers: " + map.keys.joinToString(", "))
+        toast("Link captured with its headers. Press Download now: the link is fresh.")
+    }
 
     private fun applyOpts(o: Opts) {
         refererBox.setText(o.referer ?: "")
@@ -261,9 +309,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun hint(code: Int): String = when (code) {
-        401, 403 -> "The server refused. The link may have expired, or it needs the page address (Referer) and cookies from the page that gave you the link."
+        401, 403 -> "The server refused. The link may have expired (see the link age above), or it needs the page address (Referer) and cookies from the page that gave you the link."
         404, 410 -> "The file is gone or the link expired. Get a fresh link."
-        429 -> "Too many requests. Wait a minute and try again."
+        429 -> "429 can be real rate limiting, but some sites also send it for a link that has expired. Check the link age above; if it is old, capture a fresh link and try again right away."
         else -> "The server answered with an error."
     }
 

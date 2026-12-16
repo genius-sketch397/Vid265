@@ -22,7 +22,9 @@ class Opts(
     val cookie: String?,
     val ua: String = DEFAULT_UA,
     /** Never send a Range header (for servers that answer ranged requests with an error). */
-    val noRange: Boolean = false
+    val noRange: Boolean = false,
+    /** Headers a real browser sent for this link; they replace our defaults. */
+    val extra: Map<String, String> = emptyMap()
 ) {
     companion object {
         const val CHROME_DESKTOP =
@@ -58,6 +60,12 @@ class Head(
 
 object Net {
 
+    /** Headers we always decide ourselves, so copied browser headers cannot break the request. */
+    private val SKIP_HEADERS = setOf(
+        "range", "host", "content-length", "connection", "accept-encoding", "cookie",
+        "if-none-match", "if-modified-since", "if-range", "transfer-encoding", "expect"
+    )
+
     /** Opens [url] (following redirects). Throws [HttpError] for any answer that is not 2xx. */
     fun open(url: String, o: Opts, range: String? = null): HttpURLConnection {
         var current = url
@@ -79,6 +87,14 @@ object Net {
                     c.setRequestProperty("Origin", r.protocol + "://" + r.host)
                 } catch (e: Exception) {
                     // not a full address: send the Referer only
+                }
+            }
+            for ((k, v) in o.extra) {
+                if (k.lowercase() in SKIP_HEADERS) continue
+                try {
+                    c.setRequestProperty(k, v)
+                } catch (e: Exception) {
+                    // a header the platform refuses to send
                 }
             }
             // Cookies belong to the site they came from: never hand them to another host.
