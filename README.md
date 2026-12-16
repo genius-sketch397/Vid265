@@ -1,27 +1,19 @@
-# Vid265 — Android video downloader
+# Skullcane Lab: H.265 / DASH test app
 
-Vid265 is a focused video-downloader app built from selected browser and download components of the Moviehub Android project.
+A separate app (it installs next to Skullcane, nothing is shared) for testing one thing: saving
+"High efficiency (DASH/H.265)" videos. It explains each step so a failure shows where it happened.
 
-## App workflow
-- Opens a built-in browser for navigating websites.
-- Detects supported video files and media streams automatically while pages are used.
-- Presents detected media in the floating Download button.
-- Supports DASH manifest inspection with HEVC/H.265 video-track selection.
-- Includes a download manager for active, queued, and completed downloads.
+## How to use
 
-## Test site
-The current launch page is https://movieboxhd.net/ for testing. It is not intended to restrict browsing to that website.
+1. Copy the video link (the one Skullcane captured) and press **Paste**, or Share the link to "Skullcane Lab".
+2. Press **Analyze**: shows what the link really is (DASH manifest, mp4, or a web page), the tracks
+   and codecs inside, and whether it has sound.
+3. Press **Download**: fetches the video (and sound), merges them into one mp4 and tells you what Android sees.
+4. **Play result** plays it in the app and logs which decoder the phone used, or the exact error code.
+   **Play link** tries to stream the raw link directly (a second opinion).
+5. **Share log** / **Copy log**: send the log so the exact failure can be fixed.
 
-## Build
-Open this project in Android Studio and run:
+If the server answers 403 or sends a web page, fill **Referer** (the page address the link came from)
+and **Cookie**, then try again. If a file is video-only, paste the sound link in **Audio link**.
 
-```bash
-./gradlew assembleDebug
-```
-
-The debug APK is produced under `app/build/outputs/apk/debug/`.
-
-## Important
-- DASH downloads are limited to supported, non-DRM HEVC/H.265 representations.
-- Protected or DRM-restricted streams are not bypassed.
-- The original Moviehub repository is separate and is not modified by this project.
+Files are saved in: Android/data/com.skullcane.lab/files/lab/

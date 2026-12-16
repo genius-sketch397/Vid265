@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "Skullcane"
+rootProject.name = "SkullcaneLab"
 include(":app")

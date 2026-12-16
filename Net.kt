@@ -1,0 +1,148 @@
+package com.skullcane.lab
+
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+
+/** The server answered with an error. [body] holds the start of what it said, which often explains why. */
+class HttpError(val code: Int, val url: String, val body: String) : IOException("HTTP $code")
+
+/** A problem the Lab can describe in plain words. */
+class LabError(message: String) : Exception(message)
+
+class Opts(val referer: String?, val cookie: String?) {
+    val ua: String = DEFAULT_UA
+
+    companion object {
+        const val DEFAULT_UA =
+            "Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) " +
+                "Chrome/124.0.0.0 Mobile Safari/537.36"
+    }
+}
+
+/** The first bytes of a link plus what the server said about it. */
+class Head(
+    val finalUrl: String,
+    val code: Int,
+    val contentType: String?,
+    val contentLength: Long,
+    val contentRange: String?,
+    val acceptRanges: String?,
+    val disposition: String?,
+    val server: String?,
+    val bytes: ByteArray
+) {
+    /** Size of the whole file when the server said so (-1 when unknown). */
+    val totalSize: Long
+        get() = contentRange?.substringAfterLast('/')?.trim()?.toLongOrNull() ?: contentLength
+
+    /** True when the server answers partial requests (so the file can be fetched over several connections). */
+    val rangeOk: Boolean get() = code == 206
+}
+
+object Net {
+
+    /** Opens [url] (following redirects). Throws [HttpError] for any answer that is not 2xx. */
+    fun open(url: String, o: Opts, range: String? = null): HttpURLConnection {
+        var current = url
+        var redirects = 0
+        val originalHost = try { URL(url).host } catch (e: Exception) { "" }
+        while (true) {
+            val c = URL(current).openConnection() as HttpURLConnection
+            c.instanceFollowRedirects = false
+            c.connectTimeout = 20000
+            c.readTimeout = 30000
+            c.setRequestProperty("User-Agent", o.ua)
+            c.setRequestProperty("Accept", "*/*")
+            c.setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+            c.setRequestProperty("Accept-Encoding", "identity")
+            if (!o.referer.isNullOrBlank()) {
+                c.setRequestProperty("Referer", o.referer)
+                try {
+                    val r = URL(o.referer)
+                    c.setRequestProperty("Origin", r.protocol + "://" + r.host)
+                } catch (e: Exception) {
+                    // not a full address: send the Referer only
+                }
+            }
+            // Cookies belong to the site they came from: never hand them to another host.
+            val host = try { URL(current).host } catch (e: Exception) { "" }
+            if (!o.cookie.isNullOrBlank() && host == originalHost) c.setRequestProperty("Cookie", o.cookie)
+            if (range != null) c.setRequestProperty("Range", range)
+
+            val code = c.responseCode
+            if (code in 300..399 && redirects < 8) {
+                val loc = c.getHeaderField("Location")
+                c.disconnect()
+                if (loc.isNullOrBlank()) throw IOException("redirect without a location")
+                current = URL(URL(current), loc).toString()
+                redirects++
+                continue
+            }
+            if (code !in 200..299) {
+                val body = try {
+                    c.errorStream?.use { it.readBytes().take(400).toByteArray() }?.let {
+                        String(it, Charsets.UTF_8).replace(Regex("\\s+"), " ").trim()
+                    } ?: ""
+                } catch (e: Exception) {
+                    ""
+                }
+                c.disconnect()
+                throw HttpError(code, current, body)
+            }
+            return c
+        }
+    }
+
+    /** Reads up to [limit] bytes from the start of [url] and keeps the headers. */
+    fun readHead(url: String, o: Opts, limit: Int): Head {
+        val c = try {
+            open(url, o, "bytes=0-" + (limit - 1))
+        } catch (e: HttpError) {
+            if (e.code == 416) open(url, o, null) else throw e
+        }
+        try {
+            val out = ByteArrayOutputStream()
+            c.inputStream.use { input ->
+                val buf = ByteArray(16384)
+                while (out.size() < limit) {
+                    val n = input.read(buf, 0, minOf(buf.size, limit - out.size()))
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                }
+            }
+            return Head(
+                finalUrl = c.url.toString(),
+                code = c.responseCode,
+                contentType = c.contentType,
+                contentLength = c.contentLengthLong,
+                contentRange = c.getHeaderField("Content-Range"),
+                acceptRanges = c.getHeaderField("Accept-Ranges"),
+                disposition = c.getHeaderField("Content-Disposition"),
+                server = c.getHeaderField("Server"),
+                bytes = out.toByteArray()
+            )
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    fun readText(url: String, o: Opts, cap: Int = 8 * 1024 * 1024): String {
+        val c = open(url, o, null)
+        try {
+            val out = ByteArrayOutputStream()
+            c.inputStream.use { input ->
+                val buf = ByteArray(16384)
+                while (out.size() < cap) {
+                    val n = input.read(buf, 0, minOf(buf.size, cap - out.size()))
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                }
+            }
+            return String(out.toByteArray(), Charsets.UTF_8).removePrefix("\uFEFF").trim()
+        } finally {
+            c.disconnect()
+        }
+    }
+}
