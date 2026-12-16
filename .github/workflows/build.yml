@@ -1,4 +1,4 @@
-name: Build APK
+name: Build Skullcane Lab APK
 
 on:
   push:
@@ -11,7 +11,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout code
+      - name: Checkout source
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
@@ -28,9 +28,8 @@ jobs:
       - name: Install Android SDK packages
         run: sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
 
-      - name: Download and verify official Gradle 8.7 wrapper
+      - name: Verify Gradle wrapper
         run: |
-          sh get-wrapper.sh
           test -s gradle/wrapper/gradle-wrapper.jar
           test -x ./gradlew
           grep -q 'distributionSha256Sum=544c35d6bd849ae8a5ed0bcea39ba677dc40f49df7d1835561582da2009b961d' gradle/wrapper/gradle-wrapper.properties
@@ -41,6 +40,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: MovieHub-debug-apk
+          name: SkullcaneLab-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error

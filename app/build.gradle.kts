@@ -4,15 +4,15 @@ plugins {
 }
 
 android {
-    namespace = "com.skullcane.app"
+    namespace = "com.skullcane.lab"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.vid265.app"
+        applicationId = "com.skullcane.lab"
         minSdk = 26
         targetSdk = 34
         versionCode = 1
-        versionName = "1.0"
+        versionName = "0.1-test"
     }
 
     buildTypes {
@@ -32,9 +32,10 @@ android {
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
-    implementation("androidx.webkit:webkit:1.11.0")
+
+    // Only used to try playing the result (and the raw link) inside the app.
     implementation("androidx.media3:media3-exoplayer:1.4.1")
-    implementation("androidx.media3:media3-exoplayer-hls:1.4.1")
     implementation("androidx.media3:media3-exoplayer-dash:1.4.1")
+    implementation("androidx.media3:media3-exoplayer-hls:1.4.1")
     implementation("androidx.media3:media3-ui:1.4.1")
 }
