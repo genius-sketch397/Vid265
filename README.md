@@ -5,6 +5,11 @@ A separate app (it installs next to Skullcane, nothing is shared) for testing on
 
 ## How to use
 
+Easiest way: press **Capture link from a page**, open the page that plays the video, let it play, then
+tap **Captured links** and pick the video link. The Lab copies the link, the Referer, the user agent,
+the cookies and every header the browser sent, so the download asks for the file exactly as the page did.
+Press **Download** right away (signed links go stale within minutes).
+
 1. Copy the video link (the one Skullcane captured) and press **Paste**, or Share the link to "Skullcane Lab".
 2. Press **Analyze**: shows what the link really is (DASH manifest, mp4, or a web page), the tracks
    and codecs inside, and whether it has sound.
@@ -21,3 +26,9 @@ If the server answers 403 or sends a web page, fill **Referer** (the page addres
 and **Cookie**, then try again. If a file is video-only, paste the sound link in **Audio link**.
 
 Files are saved in: Android/data/com.skullcane.lab/files/lab/
+
+## Signed links go stale
+
+Links such as `...mp4?sign=...&t=1797389306` are made for one visit and stop working after a few minutes
+(some servers then answer 429 or 403). The log shows how old the link is. Capture a fresh link and press
+Analyze/Download straight away.
