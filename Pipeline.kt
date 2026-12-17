@@ -11,11 +11,14 @@ import java.util.concurrent.atomic.AtomicReference
 
 /** What a run needs: where to put files, how to talk to the server, and how to report progress. */
 class Env(
+    /** Working folder: downloads and the merge happen here (fast internal storage). */
     val dir: File,
     val opts: Opts,
     val prefer265: Boolean,
     val threads: Int,
     val stop: AtomicBoolean,
+    /** Where the finished file is delivered. */
+    val out: File = dir,
     val progress: (Int, Int, String) -> Unit
 )
 
@@ -304,7 +307,7 @@ object Pipeline {
         val dual = Dual(env, both, audioShare)
         val audioThreads = if (both) maxOf(1, env.threads / 3) else 0
         val videoThreads = maxOf(1, env.threads - audioThreads)
-        fun sub(slot: Int, n: Int) = Env(env.dir, env.opts, env.prefer265, n, local) { d, t, x -> dual.report(slot, d, t, x) }
+        fun sub(slot: Int, n: Int) = Env(env.dir, env.opts, env.prefer265, n, local, env.out) { d, t, x -> dual.report(slot, d, t, x) }
 
         if (both) LabLog.add("Downloading video and sound at the same time ($videoThreads + $audioThreads connections).")
         env.progress(0, 1000, "Downloading: Video 0%" + if (both) "  -  Audio 0%" else "")
@@ -465,12 +468,50 @@ object Pipeline {
         return af
     }
 
+    /**
+     * Moves the result from the fast working folder to the folder the user can reach, with progress.
+     * [keepAll] also moves the separate video and sound files (used when something went wrong, so nothing is lost).
+     */
+    private fun deliver(env: Env, id: String, result: File, keepAll: Boolean): File {
+        if (env.dir.absolutePath == env.out.absolutePath) return result
+        val work = env.dir.listFiles { f -> f.name.startsWith(id) }?.toList() ?: emptyList()
+        val toCopy = if (keepAll) work else listOf(result)
+        val total = toCopy.sumOf { it.length() }.coerceAtLeast(1L)
+        val t0 = SystemClock.elapsedRealtime()
+        var done = 0L
+        var delivered: File = result
+        try {
+            env.out.mkdirs()
+            for (f in toCopy) {
+                val dest = File(env.out, f.name)
+                f.inputStream().use { input ->
+                    dest.outputStream().use { output ->
+                        val buf = ByteArray(1024 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            output.write(buf, 0, n)
+                            done += n
+                            mergeProgress(env, "Saving", done, total, t0)
+                        }
+                    }
+                }
+                if (f.absolutePath == result.absolutePath) delivered = dest
+            }
+        } catch (e: Exception) {
+            LabLog.add("Could not copy the result to ${env.out.absolutePath} (${e.javaClass.simpleName}: ${e.message}). It stays in ${result.absolutePath}")
+            return result
+        }
+        work.forEach { it.delete() }
+        return delivered
+    }
+
     /** Joins video and sound into one mp4 when there are two files; otherwise keeps the video file. */
     private fun finish(vf: File, af: File?, env: Env, id: String): File? {
         env.progress(0, 100, "Merging 0%")
         if (af == null) {
             LabLog.add("Result: ${vf.name}")
-            return vf
+            return deliver(env, id, vf, true)
         }
         LabLog.add("--- merging ---")
         val out = File(env.dir, "${id}_final.mp4")
@@ -480,11 +521,11 @@ object Pipeline {
             val (_, hasAudio) = MediaTools.inspect(out, "Final file")
             if (hasAudio) {
                 LabLog.add("Result: ${out.name} (video + sound)")
-                return out
+                return deliver(env, id, out, false)
             }
             LabLog.add("The merged file still has no sound track. See the merge notes above.")
             LabLog.add("Result: ${out.name} (video only)")
-            return out
+            return deliver(env, id, out, true)
         }
         LabLog.add("Merge FAILED: ${r.reason}")
         // Keep a clean, playable video-only mp4 and the untouched sound file next to it.
@@ -493,9 +534,9 @@ object Pipeline {
         val r2 = MediaTools.merge(vf, null, clean) { done, total -> mergeProgress(env, "Saving video only", done, total, t1) }
         if (r2.ok && clean.length() > 0) {
             LabLog.add("Saved a playable video-only mp4: ${clean.name}. The sound is still in ${af.name} (${af.length() / 1024} KB).")
-            return clean
+            return deliver(env, id, clean, true)
         }
         LabLog.add("Kept the separate files: ${vf.name} and ${af.name}")
-        return vf
+        return deliver(env, id, vf, true)
     }
 }
