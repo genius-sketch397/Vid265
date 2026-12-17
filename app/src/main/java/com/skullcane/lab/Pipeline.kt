@@ -1,10 +1,13 @@
 package com.skullcane.lab
 
+import android.os.SystemClock
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /** What a run needs: where to put files, how to talk to the server, and how to report progress. */
 class Env(
@@ -255,6 +258,106 @@ object Pipeline {
         return Fetcher.downloadParts(b.init, b.parts, file, env.opts, env.threads, label, env.stop, env.progress)
     }
 
+    // ---------------------------------------------------------------- video + sound at the same time
+
+    /**
+     * Collects the progress of the video and the sound, which now download side by side, into one
+     * bar and one line of text: "Downloading: Video 42% - Audio 80%".
+     */
+    private class Dual(val env: Env, val both: Boolean, val audioShare: Double) {
+        private val frac = doubleArrayOf(0.0, 0.0)
+        private val known = booleanArrayOf(true, true)
+        private val text = arrayOf("Video 0%", "Audio 0%")
+
+        @Synchronized
+        fun report(slot: Int, done: Int, total: Int, raw: String) {
+            val name = if (slot == 0) "Video" else "Audio"
+            if (total > 0) {
+                val f = (done.toDouble() / total).coerceIn(0.0, 1.0)
+                frac[slot] = f
+                known[slot] = true
+                text[slot] = name + " " + (f * 100).toInt() + "%"
+            } else {
+                known[slot] = false
+                text[slot] = raw
+            }
+            val line = "Downloading: " + if (both) text[0] + "  -  " + text[1] else text[0]
+            val allKnown = known[0] && (!both || known[1])
+            if (!allKnown) {
+                env.progress(-1, -1, line)
+                return
+            }
+            val bar = if (both) frac[0] * (1 - audioShare) + frac[1] * audioShare else frac[0]
+            env.progress((bar * 1000).toInt(), 1000, line)
+        }
+    }
+
+    /**
+     * Runs the video download and (when there is one) the sound download at the same time.
+     * The connections the user chose are shared between the two, so the server still sees the same
+     * number of connections as before. If one fails, the other is stopped and the real error is raised.
+     * Returns whatever [audio] returned.
+     */
+    private fun together(env: Env, audioShare: Double, video: (Env) -> Unit, audio: ((Env) -> File?)?): File? {
+        val local = AtomicBoolean(false)
+        val both = audio != null
+        val dual = Dual(env, both, audioShare)
+        val audioThreads = if (both) maxOf(1, env.threads / 3) else 0
+        val videoThreads = maxOf(1, env.threads - audioThreads)
+        fun sub(slot: Int, n: Int) = Env(env.dir, env.opts, env.prefer265, n, local) { d, t, x -> dual.report(slot, d, t, x) }
+
+        if (both) LabLog.add("Downloading video and sound at the same time ($videoThreads + $audioThreads connections).")
+        env.progress(0, 1000, "Downloading: Video 0%" + if (both) "  -  Audio 0%" else "")
+        val failure = AtomicReference<Throwable?>(null)
+        val audioFile = AtomicReference<File?>(null)
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val vFut = pool.submit(Runnable {
+                try {
+                    video(sub(0, videoThreads))
+                } catch (e: Throwable) {
+                    failure.compareAndSet(null, e)
+                    local.set(true)
+                }
+            })
+            val aFut = audio?.let { job ->
+                pool.submit(Runnable {
+                    try {
+                        audioFile.set(job(sub(1, audioThreads)))
+                    } catch (e: Throwable) {
+                        failure.compareAndSet(null, e)
+                        local.set(true)
+                    }
+                })
+            }
+            while (!vFut.isDone || (aFut != null && !aFut.isDone)) {
+                if (env.stop.get()) local.set(true)
+                Thread.sleep(150)
+            }
+        } finally {
+            local.set(true)
+            pool.shutdownNow()
+        }
+        failure.get()?.let { throw it }
+        if (env.stop.get()) throw LabError("Stopped.")
+        return audioFile.get()
+    }
+
+    private fun trackJob(t: Track, file: File): (Env) -> File? = { e ->
+        downloadTrack(t, file, e, "Audio")
+        file
+    }
+
+    private fun linkJob(url: String, id: String): (Env) -> File? = { e -> downloadAudioLink(url, e, id) }
+
+    /** "Merging 42% - about 12 s left", from how far the copy has come and how long it took so far. */
+    private fun mergeProgress(env: Env, label: String, done: Long, total: Long, t0: Long) {
+        val pct = if (total > 0) (done * 100 / total).toInt().coerceIn(0, 100) else 0
+        val elapsed = SystemClock.elapsedRealtime() - t0
+        val left = if (done > 0 && elapsed >= 1000 && pct < 100) elapsed * (total - done) / done / 1000 else -1L
+        env.progress(pct, 100, "$label $pct%" + if (left >= 0) " - about " + span(left.coerceAtLeast(1)) + " left" else "")
+    }
+
     private fun downloadDash(head: Head, audioUrl: String?, env: Env): File? {
         val m = loadManifest(head, env)
         if (m.live) throw LabError("This is a live stream; it cannot be saved.")
@@ -264,20 +367,33 @@ object Pipeline {
         val id = stamp()
 
         val vf = File(env.dir, "${id}_video.${extOf(v)}")
-        downloadTrack(v, vf, env, "Video")
+        val aTrack = if (a != null && !a.drm) a else null
+        if (a != null && a.drm) LabLog.add("The audio track is encrypted (DRM): continuing without it.")
+        val linkAudio = a == null && !audioUrl.isNullOrBlank()
+
+        val audioJob: ((Env) -> File?)? = when {
+            aTrack != null -> trackJob(aTrack, File(env.dir, "${id}_audio.${extOf(aTrack)}"))
+            linkAudio -> linkJob(audioUrl!!, id)
+            else -> null
+        }
+        val share = if (aTrack != null && v.bandwidth > 0 && aTrack.bandwidth > 0)
+            aTrack.bandwidth.toDouble() / (v.bandwidth + aTrack.bandwidth) else 0.15
+
+        val got = together(env, share, { e -> downloadTrack(v, vf, e, "Video") }, audioJob)
+
         val (hasV, hasA) = MediaTools.inspect(vf, "Video file")
         if (!hasV) LabLog.add("Android finds no video in the downloaded video file. See the notes above.")
 
         var af: File? = null
-        if (a != null && !a.drm) {
-            af = File(env.dir, "${id}_audio.${extOf(a)}")
-            downloadTrack(a, af, env, "Audio")
-            MediaTools.inspect(af, "Audio file")
-        } else if (a != null) {
-            LabLog.add("The audio track is encrypted (DRM): continuing without it.")
-        } else if (!hasA && !audioUrl.isNullOrBlank()) {
-            af = downloadAudioLink(audioUrl, env, id)
-        } else if (!hasA) {
+        if (got != null) {
+            MediaTools.inspect(got, "Audio file")
+            if (linkAudio && hasA) {
+                LabLog.add("The video already carries its own sound, so the separate audio link is not used.")
+                got.delete()
+            } else {
+                af = got
+            }
+        } else if (!hasA && aTrack == null && !linkAudio) {
             LabLog.add("No separate audio in the manifest and none in the video: the result will have no sound.")
         }
         return finish(vf, af, env, id)
@@ -287,28 +403,38 @@ object Pipeline {
         val id = stamp()
         val vf = File(env.dir, "${id}_video.mp4")
         val total = head.totalSize
-        if (head.rangeOk && total > BIG_FILE) {
-            val parts = ArrayList<Part>()
-            var off = 0L
-            while (off < total) {
-                val len = minOf(FILE_CHUNK, total - off)
-                parts.add(Part(head.finalUrl, longArrayOf(off, len)))
-                off += len
+        val audioJob: ((Env) -> File?)? = if (!audioUrl.isNullOrBlank()) linkJob(audioUrl, id) else null
+
+        val got = together(env, 0.15, { e ->
+            if (head.rangeOk && total > BIG_FILE) {
+                val parts = ArrayList<Part>()
+                var off = 0L
+                while (off < total) {
+                    val len = minOf(FILE_CHUNK, total - off)
+                    parts.add(Part(head.finalUrl, longArrayOf(off, len)))
+                    off += len
+                }
+                Fetcher.downloadParts(null, parts, vf, e.opts, e.threads, "Video", e.stop, e.progress)
+            } else {
+                Fetcher.streamTo(head.finalUrl, vf, e.opts, "Video", e.stop, e.progress)
             }
-            Fetcher.downloadParts(null, parts, vf, env.opts, env.threads, "File", env.stop, env.progress)
-        } else {
-            Fetcher.streamTo(head.finalUrl, vf, env.opts, "File", env.stop, env.progress)
-        }
+            Unit
+        }, audioJob)
+
         val (hasV, hasA) = MediaTools.inspect(vf, "Video file")
         if (!hasV) LabLog.add("Android finds no video in this file.")
 
         var af: File? = null
-        if (!hasA) {
-            if (!audioUrl.isNullOrBlank()) {
-                af = downloadAudioLink(audioUrl, env, id)
+        if (got != null) {
+            MediaTools.inspect(got, "Audio file")
+            if (hasA) {
+                LabLog.add("This file already has sound, so the separate audio link is not used.")
+                got.delete()
             } else {
-                LabLog.add("This file has NO sound. Paste the audio link in 'Audio link' and run Download again.")
+                af = got
             }
+        } else if (!hasA && audioUrl.isNullOrBlank()) {
+            LabLog.add("This file has NO sound. Paste the audio link in 'Audio link' and run Download again.")
         }
         return finish(vf, af, env, id)
     }
@@ -341,14 +467,15 @@ object Pipeline {
 
     /** Joins video and sound into one mp4 when there are two files; otherwise keeps the video file. */
     private fun finish(vf: File, af: File?, env: Env, id: String): File? {
-        env.progress(-1, -1, "Merging")
+        env.progress(0, 100, "Merging 0%")
         if (af == null) {
             LabLog.add("Result: ${vf.name}")
             return vf
         }
         LabLog.add("--- merging ---")
         val out = File(env.dir, "${id}_final.mp4")
-        val r = MediaTools.merge(vf, af, out)
+        val t0 = SystemClock.elapsedRealtime()
+        val r = MediaTools.merge(vf, af, out) { done, total -> mergeProgress(env, "Merging", done, total, t0) }
         if (r.ok && out.length() > 0) {
             val (_, hasAudio) = MediaTools.inspect(out, "Final file")
             if (hasAudio) {
@@ -362,7 +489,8 @@ object Pipeline {
         LabLog.add("Merge FAILED: ${r.reason}")
         // Keep a clean, playable video-only mp4 and the untouched sound file next to it.
         val clean = File(env.dir, "${id}_video_only.mp4")
-        val r2 = MediaTools.merge(vf, null, clean)
+        val t1 = SystemClock.elapsedRealtime()
+        val r2 = MediaTools.merge(vf, null, clean) { done, total -> mergeProgress(env, "Saving video only", done, total, t1) }
         if (r2.ok && clean.length() > 0) {
             LabLog.add("Saved a playable video-only mp4: ${clean.name}. The sound is still in ${af.name} (${af.length() / 1024} KB).")
             return clean
