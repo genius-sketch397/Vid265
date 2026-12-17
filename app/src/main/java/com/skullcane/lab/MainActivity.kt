@@ -236,8 +236,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun env(): Env {
-        val dir = File(getExternalFilesDir(null) ?: filesDir, "lab").apply { mkdirs() }
-        return Env(dir, opts(), prefer265.isChecked, threads(), stop) { done, total, text ->
+        val out = File(getExternalFilesDir(null) ?: filesDir, "lab").apply { mkdirs() }
+        val work = File(cacheDir, "lab_work").apply { mkdirs() }
+        return Env(work, opts(), prefer265.isChecked, threads(), stop, out) { done, total, text ->
             runOnUiThread { showProgress(done, total, text) }
         }
     }
