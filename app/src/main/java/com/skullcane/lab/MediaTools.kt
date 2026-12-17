@@ -88,6 +88,9 @@ object MediaTools {
     private class Src(val ex: MediaExtractor, val out: Int, val name: String) {
         var live = true
         var count = 0L
+        /** Time of the sample the extractor is positioned on, read once per sample instead of several times. */
+        var t = 0L
+        val isAudio = name == "audio"
     }
 
     private fun firstTrack(ex: MediaExtractor, prefix: String): Int {
@@ -180,32 +183,34 @@ object MediaTools {
             for (s in sources) {
                 if (s.ex.sampleTrackIndex >= 0) {
                     val t = s.ex.sampleTime
+                    s.t = t
                     firsts.append(s.name).append("=").append(t).append("us ")
                     if (t < minT) minT = t
+                } else {
+                    s.live = false
                 }
             }
             val shift = if (minT != Long.MAX_VALUE && minT < 0) -minT else 0L
             LabLog.add("Merge: first sample times: $firsts" + if (shift > 0) "(shifting all times by +$shift us)" else "")
 
             val info = MediaCodec.BufferInfo()
-            val buf = ByteBuffer.allocate(16 * 1024 * 1024)
+            // A direct buffer is handed to Android without copying the whole array on every call.
+            val buf = ByteBuffer.allocateDirect(16 * 1024 * 1024)
             val totalBytes = (videoFile.length() + (audioFile?.length() ?: 0L)).coerceAtLeast(1L)
             var copied = 0L
             var lastPct = -1
+            val startedAt = System.nanoTime()
             onProgress?.invoke(0L, totalBytes)
+            // Every call into the extractor is a slow round trip to another Android process, and a long
+            // video has about a hundred thousand samples, so each sample uses as few calls as possible:
+            // read, (flags, video only), advance, time of the next sample.
             while (true) {
                 var pick = -1
                 var best = Long.MAX_VALUE
                 for (i in sources.indices) {
-                    val s = sources[i]
-                    if (!s.live) continue
-                    if (s.ex.sampleTrackIndex < 0) {
-                        s.live = false
-                        continue
-                    }
-                    val t = s.ex.sampleTime
-                    if (pick < 0 || t < best) {
-                        best = t
+                    val c = sources[i]
+                    if (c.live && (pick < 0 || c.t < best)) {
+                        best = c.t
                         pick = i
                     }
                 }
@@ -217,8 +222,9 @@ object MediaTools {
                     s.live = false
                     continue
                 }
-                val flags = if ((s.ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) MediaCodec.BUFFER_FLAG_SYNC_FRAME else 0
-                info.set(0, size, (s.ex.sampleTime + shift).coerceAtLeast(0L), flags)
+                // Every sound frame can be decoded on its own; only video needs its key-frame flag.
+                val sync = s.isAudio || (s.ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0
+                info.set(0, size, (s.t + shift).coerceAtLeast(0L), if (sync) MediaCodec.BUFFER_FLAG_SYNC_FRAME else 0)
                 m.writeSampleData(s.out, buf, info)
                 s.count++
                 copied += size
@@ -229,8 +235,9 @@ object MediaTools {
                         onProgress(minOf(copied, totalBytes), totalBytes)
                     }
                 }
-                if (!s.ex.advance()) s.live = false
+                if (s.ex.advance()) s.t = s.ex.sampleTime else s.live = false
             }
+            val loopMs = (System.nanoTime() - startedAt) / 1_000_000L
             val counts = sources.joinToString(", ") { it.name + " " + it.count + " samples" }
             val audioCount = sources.firstOrNull { it.name == "audio" }?.count ?: 0L
             if (audioPlanned && audioCount == 0L) {
@@ -242,7 +249,7 @@ object MediaTools {
             }
             m.stop()
             started = false
-            LabLog.add("Merge: wrote $counts, ${out.length() / 1024} KB")
+            LabLog.add("Merge: wrote $counts, ${out.length() / 1024} KB, copy loop took $loopMs ms")
             return MergeResult(true, audioCount > 0, null)
         } catch (e: Exception) {
             out.delete()
