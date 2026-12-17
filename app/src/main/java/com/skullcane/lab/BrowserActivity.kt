@@ -9,6 +9,7 @@ import android.text.InputType
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -18,6 +19,9 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -30,6 +34,36 @@ import java.util.Locale
 class BrowserActivity : AppCompatActivity() {
 
     private class Hit(val url: String, val page: String?, val headers: Map<String, String>, val time: Long)
+
+    /** Headers the page's own scripts set (read by a small hook): this is where tokens such as x-mb-token show up. */
+    private val hook = HashMap<String, Map<String, String>>()
+
+    @Volatile
+    private var lastCustom: Map<String, String> = emptyMap()
+    private var segLogged = 0
+    private var hooked = false
+
+    inner class Bridge {
+        @JavascriptInterface
+        fun seen(url: String?, json: String?) {
+            if (url == null || json == null) return
+            val map = HashMap<String, String>()
+            try {
+                val o = JSONObject(json)
+                for (k in o.keys()) map[k] = o.optString(k)
+            } catch (e: Exception) {
+                return
+            }
+            if (map.isEmpty()) return
+            synchronized(hook) { hook[url] = map }
+            val custom = map.filterKeys { it.lowercase(Locale.ROOT).startsWith("x-") }
+            if (custom.isNotEmpty()) lastCustom = custom
+            val path = url.substringBefore('?').lowercase(Locale.ROOT)
+            if (MEDIA_EXT.any { path.endsWith(it) }) {
+                LabLog.add("The page's script set these headers for $url: " + describe(map))
+            }
+        }
+    }
 
     private lateinit var web: WebView
     private lateinit var addr: EditText
@@ -78,6 +112,15 @@ class BrowserActivity : AppCompatActivity() {
         s.loadWithOverviewMode = true
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
+        web.addJavascriptInterface(Bridge(), "LabHook")
+        try {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                WebViewCompat.addDocumentStartJavaScript(web, HOOK_JS, setOf("*"))
+                hooked = true
+            }
+        } catch (e: Exception) {
+            hooked = false
+        }
 
         web.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
@@ -87,6 +130,7 @@ class BrowserActivity : AppCompatActivity() {
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 currentPage = url
+                if (!hooked) view?.evaluateJavascript(HOOK_JS, null)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -124,22 +168,67 @@ class BrowserActivity : AppCompatActivity() {
         }
     }
 
+    private fun describe(headers: Map<String, String>): String =
+        headers.entries.joinToString("; ") { it.key + "=" + safeValue(it.key, it.value) }
+
+    /** Ordinary header values are shown; anything custom (tokens) is shown by length only. */
+    private fun safeValue(name: String, value: String): String =
+        if (name.lowercase(Locale.ROOT) in OPEN_HEADERS) value.take(110) else "<" + value.length + " characters>"
+
+    private fun putCI(map: MutableMap<String, String>, key: String, value: String) {
+        map.keys.firstOrNull { it.equals(key, ignoreCase = true) }?.let { map.remove(it) }
+        map[key] = value
+    }
+
     private fun record(r: WebResourceRequest) {
+        val method = r.method ?: "GET"
         val path = (r.url.path ?: "").lowercase(Locale.ROOT)
         val headers = r.requestHeaders ?: emptyMap()
+        val url = r.url.toString()
         val isMedia = MEDIA_EXT.any { path.endsWith(it) }
+        val isSegment = SEGMENT_EXT.any { path.endsWith(it) }
+
+        // The browser first asks permission ("preflight") before sending custom headers. That is not the request we want.
+        if (method.equals("OPTIONS", ignoreCase = true)) {
+            if (isMedia || isSegment) {
+                LabLog.add("Preflight (not the real request): $url wants to send: " +
+                    (headers["Access-Control-Request-Headers"] ?: "?"))
+            }
+            return
+        }
+        if (isSegment) {
+            var log = false
+            synchronized(hits) {
+                if (segLogged < 3) {
+                    segLogged++
+                    log = true
+                }
+            }
+            if (log) {
+                LabLog.add("Segment request: $url")
+                LabLog.add("  headers: " + describe(headers))
+            }
+            return
+        }
         val ranged = headers.keys.any { it.equals("Range", ignoreCase = true) } && ASSET_EXT.none { path.endsWith(it) }
         if (!isMedia && !ranged) return
-        val url = r.url.toString()
+
         var count = 0
+        var isNew = true
         synchronized(hits) {
-            if (hits.any { it.url == url }) return
-            hits.add(Hit(url, currentPage, HashMap(headers), System.currentTimeMillis()))
+            val hit = Hit(url, currentPage, HashMap(headers), System.currentTimeMillis())
+            val i = hits.indexOfFirst { it.url == url }
+            if (i >= 0) {
+                hits[i] = hit
+                isNew = false
+            } else {
+                hits.add(hit)
+            }
             count = hits.size
         }
-        LabLog.add("Captured: $url")
+        LabLog.add((if (isNew) "Captured" else "Updated") + " ($method): $url")
         LabLog.add("  page: " + (currentPage ?: "?"))
-        LabLog.add("  headers the browser sent: " + headers.entries.joinToString("; ") { it.key + "=" + it.value.take(90) })
+        LabLog.add("  headers the browser sent: " + describe(headers))
         runOnUiThread {
             capBtn.text = "Captured links ($count)"
             capBtn.isEnabled = true
@@ -169,8 +258,15 @@ class BrowserActivity : AppCompatActivity() {
             .putExtra("page", h.page ?: addr.text.toString())
             .putExtra("ua", web.settings.userAgentString)
             .putExtra("cookie", CookieManager.getInstance().getCookie(h.url))
+        // Browser headers, plus anything the page's script set for this link, plus custom x-* headers it
+        // sent on other requests (tokens are usually the same for the manifest and its segments).
+        val merged = HashMap<String, String>()
+        h.headers.forEach { (k, v) -> putCI(merged, k, v) }
+        synchronized(hook) { hook[h.url] }?.forEach { (k, v) -> putCI(merged, k, v) }
+        lastCustom.forEach { (k, v) -> if (merged.keys.none { it.equals(k, ignoreCase = true) }) merged[k] = v }
+        LabLog.add("Handing over " + merged.size + " headers: " + merged.keys.joinToString(", "))
         val b = Bundle()
-        h.headers.forEach { (k, v) -> b.putString(k, v) }
+        merged.forEach { (k, v) -> b.putString(k, v) }
         data.putExtra("headers", b)
         setResult(RESULT_OK, data)
         finish()
@@ -187,6 +283,46 @@ class BrowserActivity : AppCompatActivity() {
 
     companion object {
         private val MEDIA_EXT = listOf(".mp4", ".m4v", ".webm", ".mkv", ".mov", ".mpd", ".m3u8", ".hevc", ".h265")
+        private val SEGMENT_EXT = listOf(".m4s", ".ts", ".cmfv", ".cmfa", ".aac", ".m4a")
+        private val OPEN_HEADERS = setOf(
+            "user-agent", "accept", "accept-language", "accept-encoding", "referer", "origin", "range",
+            "sec-fetch-mode", "sec-fetch-site", "sec-fetch-dest", "sec-ch-ua", "sec-ch-ua-mobile",
+            "sec-ch-ua-platform", "x-requested-with", "upgrade-insecure-requests", "cache-control", "pragma",
+            "access-control-request-method", "access-control-request-headers", "content-type"
+        )
+
+        /** Reports the headers a page's own scripts put on their requests (XMLHttpRequest and fetch). */
+        private const val HOOK_JS = """
+(function () {
+  if (window.__labHook) return;
+  window.__labHook = true;
+  function abs(u) { try { return new URL(u, location.href).href; } catch (e) { return String(u); } }
+  function report(u, h) { try { LabHook.seen(abs(u), JSON.stringify(h || {})); } catch (e) {} }
+  var xo = XMLHttpRequest.prototype.open;
+  var xs = XMLHttpRequest.prototype.setRequestHeader;
+  var xe = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.open = function (m, u) { this.__lu = u; this.__lh = {}; return xo.apply(this, arguments); };
+  XMLHttpRequest.prototype.setRequestHeader = function (k, v) { try { if (this.__lh) this.__lh[k] = v; } catch (e) {} return xs.apply(this, arguments); };
+  XMLHttpRequest.prototype.send = function () { report(this.__lu, this.__lh); return xe.apply(this, arguments); };
+  if (window.fetch) {
+    var of = window.fetch;
+    window.fetch = function (input, init) {
+      try {
+        var u = (typeof input === 'string') ? input : (input && input.url);
+        var h = {};
+        var src = (init && init.headers) || (input && input.headers);
+        if (src) {
+          if (Array.isArray(src)) { src.forEach(function (p) { h[p[0]] = p[1]; }); }
+          else if (typeof src.forEach === 'function') { src.forEach(function (v, k) { h[k] = v; }); }
+          else { for (var k in src) h[k] = src[k]; }
+        }
+        report(u, h);
+      } catch (e) {}
+      return of.apply(this, arguments);
+    };
+  }
+})();
+"""
         private val ASSET_EXT = listOf(".js", ".css", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".woff", ".woff2", ".json", ".html")
     }
 }

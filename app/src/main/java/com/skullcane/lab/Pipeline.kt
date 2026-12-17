@@ -342,21 +342,32 @@ object Pipeline {
     /** Joins video and sound into one mp4 when there are two files; otherwise keeps the video file. */
     private fun finish(vf: File, af: File?, env: Env, id: String): File? {
         env.progress(-1, -1, "Merging")
-        val out = File(env.dir, "${id}_final.mp4")
-        val needsMerge = af != null
-        if (!needsMerge) {
+        if (af == null) {
             LabLog.add("Result: ${vf.name}")
             return vf
         }
         LabLog.add("--- merging ---")
+        val out = File(env.dir, "${id}_final.mp4")
         val r = MediaTools.merge(vf, af, out)
         if (r.ok && out.length() > 0) {
-            MediaTools.inspect(out, "Final file")
-            LabLog.add("Result: ${out.name}" + if (!r.audioIncluded) " (WITHOUT sound: see the audio note above)" else "")
+            val (_, hasAudio) = MediaTools.inspect(out, "Final file")
+            if (hasAudio) {
+                LabLog.add("Result: ${out.name} (video + sound)")
+                return out
+            }
+            LabLog.add("The merged file still has no sound track. See the merge notes above.")
+            LabLog.add("Result: ${out.name} (video only)")
             return out
         }
         LabLog.add("Merge FAILED: ${r.reason}")
-        LabLog.add("Kept the separate files: ${vf.name}" + (af?.let { " and ${it.name}" } ?: ""))
+        // Keep a clean, playable video-only mp4 and the untouched sound file next to it.
+        val clean = File(env.dir, "${id}_video_only.mp4")
+        val r2 = MediaTools.merge(vf, null, clean)
+        if (r2.ok && clean.length() > 0) {
+            LabLog.add("Saved a playable video-only mp4: ${clean.name}. The sound is still in ${af.name} (${af.length() / 1024} KB).")
+            return clean
+        }
+        LabLog.add("Kept the separate files: ${vf.name} and ${af.name}")
         return vf
     }
 }

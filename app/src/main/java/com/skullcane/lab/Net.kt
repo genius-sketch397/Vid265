@@ -63,8 +63,12 @@ object Net {
     /** Headers we always decide ourselves, so copied browser headers cannot break the request. */
     private val SKIP_HEADERS = setOf(
         "range", "host", "content-length", "connection", "accept-encoding", "cookie",
-        "if-none-match", "if-modified-since", "if-range", "transfer-encoding", "expect"
+        "if-none-match", "if-modified-since", "if-range", "transfer-encoding", "expect",
+        "access-control-request-method", "access-control-request-headers"
     )
+
+    /** "cdn.example.com" and "api.example.com" belong to the same site: example.com. */
+    private fun site(host: String): String = host.split('.').takeLast(2).joinToString(".")
 
     /** Opens [url] (following redirects). Throws [HttpError] for any answer that is not 2xx. */
     fun open(url: String, o: Opts, range: String? = null): HttpURLConnection {
@@ -89,7 +93,9 @@ object Net {
                     // not a full address: send the Referer only
                 }
             }
+            val sameSite = site(try { URL(current).host } catch (e: Exception) { "" }) == site(originalHost)
             for ((k, v) in o.extra) {
+                if (!sameSite) break
                 if (k.lowercase() in SKIP_HEADERS) continue
                 try {
                     c.setRequestProperty(k, v)

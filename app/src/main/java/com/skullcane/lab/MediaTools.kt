@@ -85,7 +85,10 @@ object MediaTools {
         }
     }
 
-    private class Src(val ex: MediaExtractor, val out: Int)
+    private class Src(val ex: MediaExtractor, val out: Int, val name: String) {
+        var live = true
+        var count = 0L
+    }
 
     private fun firstTrack(ex: MediaExtractor, prefix: String): Int {
         for (i in 0 until ex.trackCount) {
@@ -96,7 +99,11 @@ object MediaTools {
 
     /**
      * Writes video (and audio, from [audioFile] or from the video file itself) into one mp4.
-     * Audio that the phone's mp4 writer cannot take is left out and reported.
+     *
+     * Notes from a real failure: AAC from DASH often starts at a small NEGATIVE time (encoder delay).
+     * "No more samples" is signalled by sampleTrackIndex < 0, never by a negative time, and all times are
+     * shifted so the earliest one is zero. Audio that cannot be read is left out entirely, so the file never
+     * contains an empty track (which players such as ExoPlayer reject as malformed).
      */
     fun merge(videoFile: File, audioFile: File?, out: File): MergeResult {
         var muxer: MediaMuxer? = null
@@ -123,53 +130,69 @@ object MediaTools {
                 )
             }
             vx.selectTrack(vIdx)
-            sources.add(Src(vx, outV))
+            sources.add(Src(vx, outV, "video"))
             intOf(vFormat, "rotation-degrees")?.let { m.setOrientationHint(it) }
 
             // Where does the sound come from?
             val ax = MediaExtractor().also { extractors.add(it) }
-            var aIdx = -1
-            if (audioFile != null) {
-                ax.setDataSource(audioFile.absolutePath)
-                aIdx = firstTrack(ax, "audio/")
-                if (aIdx < 0) LabLog.add("Merge: no audio track inside " + audioFile.name)
-            } else {
-                ax.setDataSource(videoFile.absolutePath)
-                aIdx = firstTrack(ax, "audio/")
-            }
-            var audioIncluded = false
+            if (audioFile != null) ax.setDataSource(audioFile.absolutePath) else ax.setDataSource(videoFile.absolutePath)
+            val aIdx = firstTrack(ax, "audio/")
+            var audioPlanned = false
             if (aIdx >= 0) {
-                try {
-                    val outA = m.addTrack(ax.getTrackFormat(aIdx))
-                    ax.selectTrack(aIdx)
-                    sources.add(Src(ax, outA))
-                    audioIncluded = true
-                } catch (e: Exception) {
+                ax.selectTrack(aIdx)
+                val peek = ByteBuffer.allocate(2 * 1024 * 1024)
+                val readable = ax.sampleTrackIndex >= 0 && ax.readSampleData(peek, 0) >= 0
+                if (!readable) {
                     LabLog.add(
-                        "Merge: the mp4 writer cannot take this audio (" + e.javaClass.simpleName + ": " + e.message +
-                            "). Audio format: " + ax.getTrackFormat(aIdx)
+                        "Merge: Android cannot read any audio sample from " + (audioFile?.name ?: videoFile.name) +
+                            " (sampleTrackIndex=" + ax.sampleTrackIndex + "). The result will have no sound."
                     )
+                } else {
+                    try {
+                        val outA = m.addTrack(ax.getTrackFormat(aIdx))
+                        sources.add(Src(ax, outA, "audio"))
+                        audioPlanned = true
+                    } catch (e: Exception) {
+                        LabLog.add(
+                            "Merge: the mp4 writer cannot take this audio (" + e.javaClass.simpleName + ": " + e.message +
+                                "). Audio format: " + ax.getTrackFormat(aIdx)
+                        )
+                    }
                 }
+            } else if (audioFile != null) {
+                LabLog.add("Merge: no audio track inside " + audioFile.name)
             }
 
             m.start()
             started = true
 
+            // Earliest time over all inputs. Anything negative is shifted up to zero.
+            val firsts = StringBuilder()
+            var minT = Long.MAX_VALUE
+            for (s in sources) {
+                if (s.ex.sampleTrackIndex >= 0) {
+                    val t = s.ex.sampleTime
+                    firsts.append(s.name).append("=").append(t).append("us ")
+                    if (t < minT) minT = t
+                }
+            }
+            val shift = if (minT != Long.MAX_VALUE && minT < 0) -minT else 0L
+            LabLog.add("Merge: first sample times: $firsts" + if (shift > 0) "(shifting all times by +$shift us)" else "")
+
             val info = MediaCodec.BufferInfo()
             val buf = ByteBuffer.allocate(16 * 1024 * 1024)
-            val active = BooleanArray(sources.size) { true }
-            var samples = 0L
             while (true) {
                 var pick = -1
                 var best = Long.MAX_VALUE
                 for (i in sources.indices) {
-                    if (!active[i]) continue
-                    val t = sources[i].ex.sampleTime
-                    if (t < 0) {
-                        active[i] = false
+                    val s = sources[i]
+                    if (!s.live) continue
+                    if (s.ex.sampleTrackIndex < 0) {
+                        s.live = false
                         continue
                     }
-                    if (t < best) {
+                    val t = s.ex.sampleTime
+                    if (pick < 0 || t < best) {
                         best = t
                         pick = i
                     }
@@ -179,19 +202,28 @@ object MediaTools {
                 buf.clear()
                 val size = s.ex.readSampleData(buf, 0)
                 if (size < 0) {
-                    active[pick] = false
+                    s.live = false
                     continue
                 }
                 val flags = if ((s.ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) MediaCodec.BUFFER_FLAG_SYNC_FRAME else 0
-                info.set(0, size, s.ex.sampleTime, flags)
+                info.set(0, size, (s.ex.sampleTime + shift).coerceAtLeast(0L), flags)
                 m.writeSampleData(s.out, buf, info)
-                s.ex.advance()
-                samples++
+                s.count++
+                if (!s.ex.advance()) s.live = false
+            }
+            val counts = sources.joinToString(", ") { it.name + " " + it.count + " samples" }
+            val audioCount = sources.firstOrNull { it.name == "audio" }?.count ?: 0L
+            if (audioPlanned && audioCount == 0L) {
+                // An audio track with nothing in it would make the whole file unplayable.
+                m.stop()
+                started = false
+                out.delete()
+                return MergeResult(false, false, "the audio track stayed empty ($counts)")
             }
             m.stop()
             started = false
-            LabLog.add("Merge: wrote $samples samples, ${out.length() / 1024} KB, audio " + if (audioIncluded) "included" else "NOT included")
-            return MergeResult(true, audioIncluded, null)
+            LabLog.add("Merge: wrote $counts, ${out.length() / 1024} KB")
+            return MergeResult(true, audioCount > 0, null)
         } catch (e: Exception) {
             out.delete()
             return MergeResult(false, false, e.javaClass.simpleName + ": " + e.message)

@@ -309,7 +309,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun hint(code: Int): String = when (code) {
-        401, 403 -> "The server refused. The link may have expired (see the link age above), or it needs the page address (Referer) and cookies from the page that gave you the link."
+        401, 403 -> "The server refused. It may need a custom header that only the page's own player sends (for example x-mb-token), the page address (Referer), or cookies; or the link expired. Use 'Capture link from a page' and pick the real GET request of the manifest."
         404, 410 -> "The file is gone or the link expired. Get a fresh link."
         429 -> "429 can be real rate limiting, but some sites also send it for a link that has expired. Check the link age above; if it is old, capture a fresh link and try again right away."
         else -> "The server answered with an error."

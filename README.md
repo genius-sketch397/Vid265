@@ -32,10 +32,3 @@ Files are saved in: Android/data/com.skullcane.lab/files/lab/
 Links such as `...mp4?sign=...&t=1797389306` are made for one visit and stop working after a few minutes
 (some servers then answer 429 or 403). The log shows how old the link is. Capture a fresh link and press
 Analyze/Download straight away.
-
-## Sites that need a custom header
-
-Some players send a secret header with every request (for example `x-mb-token`). The browser first asks
-permission for it (a "preflight"), then sends the real request with the header. **Capture link from a page**
-ignores the preflight, reads the headers the page's own scripts set, and the Lab replays them for the manifest
-and for every video part. Token values are never printed in the log, only their length.
