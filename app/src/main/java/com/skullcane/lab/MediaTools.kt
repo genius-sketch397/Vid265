@@ -104,8 +104,16 @@ object MediaTools {
      * "No more samples" is signalled by sampleTrackIndex < 0, never by a negative time, and all times are
      * shifted so the earliest one is zero. Audio that cannot be read is left out entirely, so the file never
      * contains an empty track (which players such as ExoPlayer reject as malformed).
+     *
+     * [onProgress] gets (bytes copied so far, bytes to copy in total) each time the whole percent changes,
+     * so the screen can show how much of the merge is done.
      */
-    fun merge(videoFile: File, audioFile: File?, out: File): MergeResult {
+    fun merge(
+        videoFile: File,
+        audioFile: File?,
+        out: File,
+        onProgress: ((Long, Long) -> Unit)? = null
+    ): MergeResult {
         var muxer: MediaMuxer? = null
         var started = false
         val extractors = ArrayList<MediaExtractor>()
@@ -181,6 +189,10 @@ object MediaTools {
 
             val info = MediaCodec.BufferInfo()
             val buf = ByteBuffer.allocate(16 * 1024 * 1024)
+            val totalBytes = (videoFile.length() + (audioFile?.length() ?: 0L)).coerceAtLeast(1L)
+            var copied = 0L
+            var lastPct = -1
+            onProgress?.invoke(0L, totalBytes)
             while (true) {
                 var pick = -1
                 var best = Long.MAX_VALUE
@@ -209,6 +221,14 @@ object MediaTools {
                 info.set(0, size, (s.ex.sampleTime + shift).coerceAtLeast(0L), flags)
                 m.writeSampleData(s.out, buf, info)
                 s.count++
+                copied += size
+                if (onProgress != null) {
+                    val pct = (copied * 100 / totalBytes).toInt()
+                    if (pct != lastPct) {
+                        lastPct = pct
+                        onProgress(minOf(copied, totalBytes), totalBytes)
+                    }
+                }
                 if (!s.ex.advance()) s.live = false
             }
             val counts = sources.joinToString(", ") { it.name + " " + it.count + " samples" }
